@@ -1,35 +1,16 @@
 # Substitua .github/workflows/compilar.yml e o ZIP de fontes na raiz do repositorio.
 # Inicie uma NOVA execucao em Actions > Compilar SDKPool > Run workflow.
 # Resultado: IPA V16 completo para assinar no GBox. Nao precisa devolver o framework.
-# O link da base V4 abaixo expira em 20/10/2026; um novo link deve apontar ao mesmo IPA sem reassinar.
+# A base permanece vinculada à V16 até a validação de compatibilidade.
 
 name: Compilar SDKPool
 
 on:
   workflow_dispatch:
     inputs:
-      app_name:
-        description: Nome da sua aplicacao KeyAuth (AppName)
-        required: true
-        type: string
-      owner_id:
-        description: OwnerID da sua aplicacao KeyAuth
-        required: true
-        type: string
-      app_version:
-        description: Versao cadastrada no KeyAuth
-        required: true
-        default: '1.0'
-        type: string
-      subscription:
-        description: Nome do plano exigido (opcional)
-        required: false
-        default: ''
-        type: string
       base_ipa_url:
-        description: Link direto da base PoolLab V4 verificada (pode manter o preenchido)
+        description: Link direto da base PoolLab V4 verificada
         required: true
-        default: 'https://filebin.net/4e4fa669b4a393a78d2a168e/8BallPool_56.31.0_PoolLab_v4_unsigned.ipa'
         type: string
 
 permissions:
@@ -94,13 +75,25 @@ jobs:
           set -euo pipefail
           python3 scripts/download_poollab_base.py --url "$POOLLAB_BASE_IPA_URL" --output ../base_poollab_v4.ipa
 
-      - name: Testar e compilar para iPhone
+      - name: Configurar licenças do framework
         working-directory: _poollab_build/PoolLab
         env:
-          KEYAUTH_APP_NAME: ${{ inputs.app_name }}
-          KEYAUTH_OWNER_ID: ${{ inputs.owner_id }}
-          KEYAUTH_VERSION: ${{ inputs.app_version }}
-          KEYAUTH_SUBSCRIPTION: ${{ inputs.subscription }}
+          KEYAUTH_APP_NAME: ${{ secrets.KEYAUTH_APP_NAME }}
+          KEYAUTH_OWNER_ID: ${{ secrets.KEYAUTH_OWNER_ID }}
+          KEYAUTH_VERSION: ${{ secrets.KEYAUTH_VERSION }}
+          KEYAUTH_SUBSCRIPTION: ${{ secrets.KEYAUTH_SUBSCRIPTION }}
+        run: |
+          set -euo pipefail
+          for field in KEYAUTH_APP_NAME KEYAUTH_OWNER_ID KEYAUTH_VERSION; do
+            if [[ -z "${!field:-}" ]]; then
+              echo "::error::Secret obrigatório ausente ($field)"
+              exit 1
+            fi
+          done
+          python3 scripts/configure_keyauth.py
+
+      - name: Testar e compilar para iPhone
+        working-directory: _poollab_build/PoolLab
         run: |
           set -euo pipefail
           bash scripts/build_integration_framework.sh 2>&1 | tee poollab-build.log
