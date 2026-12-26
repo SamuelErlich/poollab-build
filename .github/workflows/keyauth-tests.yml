@@ -1,0 +1,60 @@
+name: Validar KeyAuth V16
+on:
+  push:
+    branches: [maintenance/keyauth-v16-audit]
+    paths:
+      - .github/workflows/keyauth-tests.yml
+      - SDKPool_Fontes.zip
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  licencas:
+    name: KeyAuth sem rede de produção
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verificar os fontes V16
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          source = Path("SDKPool_Fontes.zip")
+          sha = "956f852510b882d1b0dd3d73641299ea8a55f687b566083dc419ab4b0b9a3ea1"
+          if hashlib.sha256(source.read_bytes()).hexdigest() != sha:
+              raise SystemExit("Os fontes diferem da V16 auditada.")
+          with zipfile.ZipFile(source) as archive:
+              manifest = json.loads(archive.read("PoolLab/MANIFESTO_SHA256.json"))
+              for name, expected in manifest.items():
+                  if hashlib.sha256(archive.read("PoolLab/" + name)).hexdigest() != expected:
+                      raise SystemExit("Falha de integridade.")
+              files = [f for f in archive.namelist() if f == "PoolLab/Package.swift" or
+                       f.startswith(("PoolLab/Sources/", "PoolLab/Tests/"))]
+              archive.extractall("audit", members=files)
+          PY
+          swift --version
+
+      - name: Cliente de licenças
+        working-directory: audit/PoolLab
+        run: |
+          set -euo pipefail
+          swift test --configuration release --filter 'PoolLabCoreTests.KeyAuthClientTests/' 2>&1 | tee "$RUNNER_TEMP/cliente.log"
+          grep -F 'Executed 11 tests, with 0 failures' "$RUNNER_TEMP/cliente.log"
+
+      - name: Verificador de respostas
+        if: ${{ !cancelled() }}
+        working-directory: audit/PoolLab
+        run: |
+          set -euo pipefail
+          swift test --configuration release --filter 'PoolLabCoreTests.KeyAuthVerificationTests/' 2>&1 | tee "$RUNNER_TEMP/verificador.log"
+          grep -F 'Executed 3 tests, with 0 failures' "$RUNNER_TEMP/verificador.log"
