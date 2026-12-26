@@ -1,0 +1,78 @@
+name: Regressão do Core Swift
+
+on:
+  push:
+    branches: [maintenance/keyauth-v16-audit]
+    paths:
+      - .github/workflows/core-tests.yml
+      - SDKPool_Fontes.zip
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Conferir a V16 e isolar o pacote Swift
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          source = Path("SDKPool_Fontes.zip")
+          digest = "956f852510b882d1b0dd3d73641299ea8a55f687b566083dc419ab4b0b9a3ea1"
+          if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+              raise SystemExit("O pacote difere da referência V16.")
+          with zipfile.ZipFile(source) as archive:
+              manifest = json.loads(archive.read("PoolLab/MANIFESTO_SHA256.json"))
+              sources = [name for name in archive.namelist()
+                         if name == "PoolLab/Package.swift" or
+                         name.startswith(("PoolLab/Sources/", "PoolLab/Tests/"))]
+              if len(sources) != 26 or len(set(sources)) != len(sources):
+                  raise SystemExit("Inventário Swift inesperado.")
+              for name in sources:
+                  if not name.endswith(".swift") or ".." in Path(name).parts:
+                      raise SystemExit("Entrada fora do pacote Swift.")
+                  if hashlib.sha256(archive.read(name)).hexdigest() != manifest[name[8:]]:
+                      raise SystemExit("Falha de integridade dos fontes.")
+              archive.extractall("audit", members=sources)
+          print("26 arquivos Swift da V16 conferidos.")
+          PY
+          swift --version
+
+      - name: Rodar todos os XCTest em Release e comparar com a auditoria
+        working-directory: audit/PoolLab
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import collections, hashlib, re, subprocess
+          # Referência do job 115837671545. Ordenar Classe.método por nome e unir com LF.
+          expected = "bb97163213b5254b4321a16bcaac92dab24e75f1c6241866beaee4d44e447b20"
+          proc = subprocess.run(["swift", "test", "--configuration", "release"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+          pattern = r"Test Case '-\[PoolLabCoreTests\.(\w+) (test\w+)\]' (passed|failed|skipped)"
+          tests = re.findall(pattern, proc.stdout)
+          names = [cls + "." + method for cls, method, status in tests]
+          digest = hashlib.sha256("\n".join(sorted(names)).encode("utf-8")).hexdigest()
+          for cls, method, status in tests:
+              print(f"XCTEST {cls}.{method} {status}")
+          counts = collections.Counter(status for _, _, status in tests)
+          print(f"RESULTS total={len(names)} passed={counts['passed']} failed={counts['failed']} skipped={counts['skipped']}")
+          print("METHODS_SHA256 " + digest)
+          if proc.returncode or "Executed 180 tests, with 0 failures" not in proc.stdout:
+              raise SystemExit("Falha na compilação ou no resumo dos testes do pacote.")
+          if len(names) != 180 or len(set(names)) != 180 or digest != expected or counts["passed"] != 180:
+              raise SystemExit("A lista de métodos ou o resultado difere da referência.")
+          print("Referência V16 confirmada.")
+          PY
