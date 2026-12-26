@@ -24,6 +24,7 @@ jobs:
           persist-credentials: false
 
       - name: Verificar os fontes V16
+        id: sources
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -52,9 +53,50 @@ jobs:
           grep -F 'Executed 11 tests, with 0 failures' "$RUNNER_TEMP/cliente.log"
 
       - name: Verificador de respostas
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
         working-directory: audit/PoolLab
         run: |
           set -euo pipefail
           swift test --configuration release --filter 'PoolLabCoreTests.KeyAuthVerificationTests/' 2>&1 | tee "$RUNNER_TEMP/verificador.log"
           grep -F 'Executed 3 tests, with 0 failures' "$RUNNER_TEMP/verificador.log"
+
+      - name: Conferir secrets e configuração V16 em diretório temporário
+        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
+        env:
+          KEYAUTH_APP_NAME: ${{ secrets.KEYAUTH_APP_NAME }}
+          KEYAUTH_OWNER_ID: ${{ secrets.KEYAUTH_OWNER_ID }}
+          KEYAUTH_VERSION: ${{ secrets.KEYAUTH_VERSION }}
+          KEYAUTH_SUBSCRIPTION: ${{ secrets.KEYAUTH_SUBSCRIPTION }}
+        run: |
+          set -euo pipefail
+          for field in KEYAUTH_APP_NAME KEYAUTH_OWNER_ID KEYAUTH_VERSION; do
+            if [[ -z "${!field:-}" ]]; then
+              echo "::error::Secret obrigatório ausente ($field)"
+              exit 1
+            fi
+          done
+          python3 - <<'PY'
+          import os, plistlib, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+
+          fields = {
+              'AppName': 'KEYAUTH_APP_NAME',
+              'OwnerID': 'KEYAUTH_OWNER_ID',
+              'Version': 'KEYAUTH_VERSION',
+              'RequiredSubscription': 'KEYAUTH_SUBSCRIPTION',
+          }
+          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
+              with zipfile.ZipFile('SDKPool_Fontes.zip') as archive:
+                  archive.extractall(tmp, members=[
+                      'PoolLab/scripts/configure_keyauth.py',
+                      'PoolLab/Resources/KeyAuth.plist',
+                  ])
+              root = Path(tmp) / 'PoolLab'
+              subprocess.run([sys.executable, 'scripts/configure_keyauth.py'], cwd=root, check=True)
+              actual = plistlib.loads((root / 'Resources/KeyAuth.plist').read_bytes())
+              expected = {key: os.environ.get(env, '').strip() for key, env in fields.items()}
+              if actual != expected:
+                  raise SystemExit('A configuração não corresponde aos parâmetros do Actions.')
+              print('Configuração validada. Três campos obrigatórios presentes.')
+              print('Filtro de plano ativo.' if actual['RequiredSubscription'] else 'Filtro de plano vazio.')
+          PY
